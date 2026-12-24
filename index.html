@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex"><meta name="apple-mobile-web-app-title" content="躲貓貓路線">
+<title>躲貓貓路線</title><link rel="stylesheet" href="leaflet.css">
+<style>
+:root{--blue:#123f8c;--deep:#0c2c63;--hot:#ffd21f;--ink:#101828;--sub:#4a5568;--line:#d5dbe6;--bg:#fff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;-webkit-text-size-adjust:100%}
+button,a.btn{font:inherit;font-weight:700;min-height:48px;border:2px solid var(--blue);border-radius:10px;background:#fff;color:var(--blue);padding:8px 14px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation}
+.main{background:var(--hot)!important;border-color:var(--hot)!important;color:#1b1500!important}
+:focus-visible{outline:3px solid #ff6a00;outline-offset:2px}
+header{background:var(--blue);color:#fff;padding:calc(8px + env(safe-area-inset-top)) 16px 8px;display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:0;z-index:1000}
+header button{background:none;border:0;color:#fff;padding:0;text-align:left;display:block}
+header b{font-size:32px;line-height:1.1;font-variant-numeric:tabular-nums;display:block}
+header small{font-size:14px;font-weight:400}
+#map{height:42vh;min-height:250px;background:#e6eaf0;z-index:0}
+main{padding:14px 16px calc(32px + env(safe-area-inset-bottom));max-width:640px;margin:auto}
+h1{font-size:28px;line-height:1.2;margin:0 0 6px}h2{font-size:18px;margin:26px 0 4px}p{margin:6px 0}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.row>*{flex:1 1 40%}.row>.wide{flex-basis:100%}
+.sub{color:var(--sub);font-size:15px}
+.warn{background:#fff1c2;padding:10px 12px;border-radius:8px}
+ol,ul{list-style:none;margin:0;padding:0}li{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+li time{font-weight:700;font-variant-numeric:tabular-nums;width:52px;flex:none}li div{flex:1}li button{flex:none;min-height:44px;padding:4px 12px}
+.setup{background:var(--deep);color:#fff;position:fixed;inset:0;z-index:2000;overflow:auto;padding:calc(28px + env(safe-area-inset-top)) 20px 32px}
+.setup>div{max-width:480px;margin:auto}.setup h1{font-size:36px}.setup h2{margin-top:28px}
+.setup button{background:transparent;color:#fff;border-color:#8fb0e6}.setup button.on{background:#fff;color:var(--deep)}.setup .sub{color:#cfdcf3}
+input[type=time]{font:700 26px/1 inherit;font-size:26px;width:100%;min-height:56px;padding:6px 12px;border-radius:10px;border:0;background:#fff;color:#101828}
+label.sw{display:flex;gap:12px;align-items:center;margin-top:24px;padding:12px 0;border-top:1px solid var(--line)}label.sw input{width:26px;height:26px;flex:none}
+.pin{background:var(--blue);color:#fff;border:2px solid #fff;border-radius:50%;font:700 14px/26px sans-serif;text-align:center;box-shadow:0 1px 4px #0008}
+.pin.next{background:var(--hot);color:#1b1500;font-size:18px;line-height:36px}.pin.off{background:#7b8594}.pin.home{border-radius:6px;background:#c81e1e}
+.me{background:#0a7cff;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 6px #0a7cff44,0 1px 4px #0008}
+[hidden]{display:none!important}
+</style></head><body>
+<header><button id="edit" type="button"><small>離集合還有（點這裡改）</small><b id="left">--:--</b></button><div style="text-align:right"><small id="gps">還沒定位</small><b id="score">0 分</b></div></header>
+<div id="map" aria-label="路線地圖"></div>
+<main><div id="now"></div><h2 id="h2">接下來</h2><ol id="list"></ol>
+<div class="row"><button id="again" type="button" class="wide">重新排路線</button></div>
+<h2 id="oh">這次排不進去</h2><ul id="out"></ul><h2 id="dh">做完或跳過</h2><ul id="done"></ul>
+<label class="sw" id="shareBox"><input type="checkbox" id="share"><span><b>讓 Claude 看到我的位置</b><br><span class="sub" id="shareMsg">打勾才會傳。位置會先加密，再經公開轉傳站送出。</span></span></label>
+<p class="sub">地圖：內政部國土測繪中心。街道：© OpenStreetMap 貢獻者。時間是估計值。</p></main>
+<section class="setup" id="setup"><div><h1>躲貓貓路線</h1><p id="ver" class="sub"></p>
+<h2>幾點前要回到集合點？</h2><div class="row" id="quick"></div><input type="time" id="dl" aria-label="回來的時間">
+<h2>走路速度</h2><div class="row" id="spd"></div>
+<div class="row"><button id="go" type="button" class="main wide">定位，排路線</button><button id="tap" type="button" class="wide">不能定位，我自己點地圖</button></div>
+<p id="msg" role="status"></p><button id="reset" type="button">清除做完的紀錄</button></div></section>
+<script src="leaflet.js"></script><script src="route.js"></script><script src="relay.js"></script>
+<script>{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`),BUF=3;
+const key=(location.hash.match(/k=([\w-]{20,})/)||[])[1],pad=n=>String(n).padStart(2,'0'),clock=t=>{const d=new Date(t);return d.getHours()+':'+pad(d.getMinutes())};
+const nav=p=>`https://www.google.com/maps/dir/?api=1&destination=${p[0]},${p[1]}&travelmode=walking`;
+let W,D,st={done:[],skip:[],deadline:0,speed:67,share:false},pos=null,acc=null,manual=false,plan=null,tapping=false,watch=null,map,layer,me,sentAt=0,sentPos=null,sending=false,again=false,note='',fixAt=0;
+const store=()=>{try{localStorage.setItem('hs:'+D.version,JSON.stringify(st))}catch{}};
+const left=()=>(st.deadline-Date.now())/6e4,out=()=>new Set([...st.done,...st.skip]);
+function replan(){if(!pos)return;const r=Route.solve(W,pos,left()-BUF,st.speed,out());plan=r.seq;late=r.late;fit=true}
+let late=false,fit=true;
+function update(force){ // GPS 小幅移動時維持原順序，趕不上才自動重排
+  if(!pos||!W)return;
+  if(force||!plan)replan();
+  let f=Route.follow(W,pos,plan,st.speed);
+  if(plan.length&&f.end>left()-BUF+.5){replan();f=Route.follow(W,pos,plan,st.speed);note='時間變緊，路線已重新排過。'}
+  if(!plan.length)late=f.end>left();
+  draw(f);
+}
+function draw(f){
+  const T=D.tasks,n=f.stops[0],now=Date.now(),m=x=>Math.max(1,Math.round(x/st.speed));
+  $('score').textContent=T.filter(t=>st.done.includes(t.id)).reduce((s,t)=>s+t.pts,0)+' 分';
+  $('now').innerHTML=(note?`<p class="warn">${esc(note)}</p>`:'')+(n?`<p class="sub">下一站，走 ${m(n.meters)} 分鐘（${Math.round(n.meters)} 公尺）</p><h1>${n.task.id}. ${esc(n.task.name)} +${n.task.pts}</h1><p>${esc(n.task.do)}</p>
+  <div class="row"><a class="btn main wide" href="${nav(n.at)}">開 Google 地圖導航</a><button type="button" data-a="done" data-i="${n.task.id}">做完了</button><button type="button" data-a="skip" data-i="${n.task.id}">跳過</button></div>`
+  :`<p class="sub">走 ${m(f.homeMeters)} 分鐘（${Math.round(f.homeMeters)} 公尺）</p><h1>${late?'快來不及了，':''}現在回 ${esc(D.base.name)}</h1><div class="row"><a class="btn main wide" href="${nav(D.base.at)}">開 Google 地圖導航</a></div>`);
+  $('list').innerHTML=f.stops.slice(1).map(s=>`<li><time>${clock(now+s.arrive*6e4)}</time><div>${s.task.id}. ${esc(s.task.name)}</div><b>+${s.task.pts}</b></li>`).join('')+(n?`<li><time>${clock(now+f.end*6e4)}</time><div>回到 ${esc(D.base.name)}</div><b>+${D.base.bonus}</b></li>`:'');
+  $('h2').hidden=!n;
+  const inn=new Set(f.stops.map(s=>s.task.id)),O=T.filter(t=>!inn.has(t.id)&&!out().has(t.id)),X=T.filter(t=>out().has(t.id));
+  $('oh').hidden=!O.length;$('dh').hidden=!X.length;
+  $('out').innerHTML=O.map(t=>`<li><div>${t.id}. ${esc(t.name)} +${t.pts}</div><button type="button" data-a="done" data-i="${t.id}">做完了</button></li>`).join('');
+  $('done').innerHTML=X.map(t=>`<li><div>${t.id}. ${esc(t.name)}（${st.done.includes(t.id)?'做完':'跳過'}）</div><button type="button" data-a="undo" data-i="${t.id}">復原</button></li>`).join('');
+  layer.clearLayers();
+  f.stops.slice(1).forEach(s=>L.polyline(s.path,{color:'#123f8c',weight:4,opacity:.45}).addTo(layer));
+  L.polyline(f.homePath,{color:n?'#123f8c':'#ff5a00',weight:n?4:7,opacity:n?.45:1,dashArray:n?'6 8':null}).addTo(layer);
+  if(n)L.polyline(n.path,{color:'#ff5a00',weight:7}).addTo(layer);
+  const mk=(p,c,s,z)=>L.marker(p,{icon:L.divIcon({className:'pin '+c[0],html:c[1],iconSize:[s,s]}),zIndexOffset:z,title:c[2]}).addTo(layer);
+  O.forEach(t=>mk(t.at[0],['off',t.id,t.name],30,0));f.stops.slice(1).forEach(s=>mk(s.at,['',s.task.id,s.task.name],30,100));mk(D.base.at,['home','回',D.base.name],30,200);if(n)mk(n.at,['next',n.task.id,n.task.name],40,300);
+  me=L.marker(pos,{icon:L.divIcon({className:'me',iconSize:[22,22]}),zIndexOffset:900}).addTo(layer);
+  const k=plan.join()+'|'+(n?n.task.id:'');if(k!==draw.k){draw.k=k;map.fitBounds(L.latLngBounds([pos,...(n?n.path:f.homePath)]).pad(.2),{maxZoom:18})}
+  gpsText();
+}
+function gpsText(){$('gps').textContent=!pos?'還沒定位':manual?'位置：自己點的':`定位誤差 ${Math.round(acc)} 公尺`+(Date.now()-fixAt>6e4?'（舊）':'')}
+async function push(force){
+  if(!key||!st.share||!pos)return;if(sending){again=again||force;return}
+  const moved=sentPos?Route.dist(pos,sentPos):1e9;if(!force&&!(moved>20&&Date.now()-sentAt>15e3)&&Date.now()-sentAt<6e4)return;
+  sending=true;sentAt=Date.now();sentPos=pos;
+  try{await Relay.send(key,{t:manual?Date.now():fixAt,pos,acc:manual?null:Math.round(acc),version:D.version,deadline:st.deadline,speed:st.speed,done:st.done,skip:st.skip});if(st.share)$('shareMsg').textContent=`${clock(Date.now())} 已傳給 Claude。取消打勾就停止。`}
+  catch{$('shareMsg').textContent='剛剛沒傳出去，等一下會再試。'}
+  sending=false;if(again){again=false;push(true)}
+}
+function locate(){
+  if(!navigator.geolocation)return fail();$('msg').textContent='定位中，請按「允許」…';
+  if(watch!==null)navigator.geolocation.clearWatch(watch);
+  watch=navigator.geolocation.watchPosition(g=>{manual=false;tapping=false;pos=[g.coords.latitude,g.coords.longitude];acc=g.coords.accuracy;fixAt=g.timestamp||Date.now();const first=!$('setup').hidden;$('setup').hidden=true;$('msg').textContent='';if(first){map.invalidateSize();draw.k=''}update(first);push(first)},e=>{if(!pos||!$('setup').hidden)fail(e)},{enableHighAccuracy:true,maximumAge:3000,timeout:20000});
+}
+function fail(e){$('msg').textContent=e&&e.code===1?'定位沒有被允許。到 iPhone 設定 → 隱私權與安全性 → 定位服務 → Safari 網站，選「使用 App 期間」，再回來按一次。':'抓不到定位，走到戶外再按一次，或自己點地圖。'}
+function deadline(){const v=$('dl').value;if(!v){$('msg').textContent='先選幾點要回來。';return false}const d=new Date();d.setHours(+v.slice(0,2),+v.slice(3),0,0);if(d<Date.now()-36e5*3)d.setDate(d.getDate()+1);if(d<=Date.now()){$('msg').textContent='這個時間已經過了，請改晚一點。';return false}st.deadline=+d;store();return true}
+function setup(){const sp=[[52,'慢'],[67,'正常'],[95,'小跑']];
+  $('spd').innerHTML=sp.map(([v,t])=>`<button type="button" data-v="${v}" class="${st.speed===v?'on':''}" aria-pressed="${st.speed===v}" style="flex-basis:28%">${t}</button>`).join('');
+  if(st.deadline>Date.now())$('dl').value=(s=>s.padStart(5,'0'))(clock(st.deadline));$('ver').textContent=`${D.title}｜${D.version}，${D.tasks.length} 個任務`;$('setup').hidden=false}
+function tick(){if(!st.deadline)return;const s=Math.round((st.deadline-Date.now())/1e3),a=Math.abs(s);$('left').textContent=(s<0?'晚 ':'')+Math.floor(a/60)+':'+pad(a%60);gpsText();if(s%15===0&&$('setup').hidden){update();push()}}
+function wire(){
+  $('quick').innerHTML=[30,45,60,90].map(m=>`<button type="button" data-m="${m}" style="flex-basis:20%">${m} 分</button>`).join('');
+  $('quick').onclick=e=>{const m=e.target.dataset.m;if(m)$('dl').value=clock(Date.now()+m*6e4).padStart(5,'0')};
+  $('spd').onclick=e=>{const v=+e.target.dataset.v;if(v){st.speed=v;store();const d=$('dl').value;setup();$('dl').value=d}};
+  $('go').onclick=()=>{if(deadline())locate()};
+  $('tap').onclick=()=>{if(!deadline())return;if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}tapping=true;$('setup').hidden=true;map.invalidateSize();$('now').innerHTML='<h1>在地圖上點你的位置</h1>'};
+  map.on('click',e=>{if(!tapping&&!manual)return;tapping=false;manual=true;pos=[e.latlng.lat,e.latlng.lng];note='';update(true);push(true)});
+  $('edit').onclick=setup;$('again').onclick=()=>{note='';update(true);push(true)};
+  $('reset').onclick=()=>{st.done=[];st.skip=[];store();plan=null;$('msg').textContent='已清除。'};
+  document.querySelector('main').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.dataset.i,a=b.dataset.a;st.done=st.done.filter(x=>x!==i);st.skip=st.skip.filter(x=>x!==i);if(a!=='undo')st[a].push(i);store();note='';update(true);push(true)});
+  $('shareBox').hidden=!key;$('share').checked=st.share;$('share').onchange=e=>{st.share=e.target.checked;store();$('shareMsg').textContent=st.share?'傳送中…':'已停止傳送。';push(true)};
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&watch!==null)locate()});
+  setInterval(tick,1000);
+}
+(async()=>{try{
+  D=await(await fetch('data.json?'+Date.now(),{cache:'no-store'})).json();W=Route.world(D);
+  try{Object.assign(st,JSON.parse(localStorage.getItem('hs:'+D.version))||{})}catch{}
+  map=L.map('map',{zoomControl:false}).setView(D.base.at,16);map.attributionControl.setPrefix(false);
+  L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}',{maxZoom:20}).addTo(map);layer=L.layerGroup().addTo(map);
+  setup();wire();tick();
+}catch(e){$('msg').textContent='資料沒有載入，請重新整理頁面。'}})();
+}</script></body></html>
