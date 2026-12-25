@@ -85,10 +85,11 @@
   }
   const took = (t, spent) => Math.max(1, t.mins - ((spent && spent[t.id]) || 0));
   /* 依固定順序算每一站抵達時間（分鐘）與路徑 */
-  function follow(W, pos, seq, speed, spent, free = []) { // free 的時間平均攤在後面各站之間
-    const { G, C, base, data } = W; let f = G.from(G.snap(pos)), t = 0; const homeNow = f.to(base), stops = [];
+  function follow(W, pos, seq, speed, spent, free = [], meal) { const { G, C, base, data } = W; // meal {id, at}：幾分鐘後要停下來做這個（例如吃飯），之後的站都往後延
+    const cost = i => took(data.tasks.find(t => t.id === i), spent), stop = meal && free.includes(meal.id) ? cost(meal.id) : 0; // free 的時間平均攤在後面各站之間
+    let f = G.from(G.snap(pos)), t = 0; const homeNow = f.to(base), stops = [];
     for (const j of seq) { const c = C[j], h = hop(W, f, c.f, f.to(c.s), speed), task = data.tasks[c.task]; t += h.t; stops.push({ task, at: c.p, meters: h.m, mins: h.t, ride: ride(W, h), arrive: t, path: track(W, f, c.f, c.s, h) }); t += took(task, spent); f = c.f; }
-    const extra = free.reduce((s, i) => s + took(data.tasks.find(t => t.id === i), spent), 0); stops.forEach((s, k) => { s.arrive += extra * k / stops.length; });
+    const extra = free.reduce((s, i) => s + cost(i), 0); stops.forEach((s, k) => { s.arrive += (extra - stop) * k / stops.length; if (stop && s.arrive >= meal.at) s.arrive += stop; });
     const h = hop(W, f, W.baseF, f.to(base), speed); return { stops, homeNow, homeMeters: h.m, homeRide: ride(W, h), end: t + extra + h.t, homePath: track(W, f, W.baseF, base, h) };
   }
   root.Route = { world, avoid, solve, follow, dist, ZONE };

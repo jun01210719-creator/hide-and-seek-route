@@ -56,16 +56,17 @@ label.sw{display:flex;gap:12px;align-items:center;margin-top:18px;padding:12px;b
 <div id="plan" hidden><h2>接下來的順序</h2><ol id="list"></ol><div class="row"><button id="again" type="button" class="wide">重新排路線</button></div></div>
 <h2>全部任務</h2><div id="all"></div>
 <h2>設定</h2><p>怎麼移動</p><div class="row" id="spd"></div>
+<div id="mealBox" hidden><p>幾點吃飯（從你當時的位置找餐廳）</p><div class="row" id="mealRow"></div></div>
 <div class="row"><button id="beep" type="button">試聽提醒聲</button><button id="reset" type="button">清除紀錄</button></div>
 <p class="sub">這個網頁要開在螢幕上，位置才會更新，提醒聲才會響。</p>
 <p class="sub" id="ver"></p></main>
-<script src="leaflet.js"></script><script src="route.js?v=4"></script><script src="relay.js?v=2"></script>
+<script src="leaflet.js"></script><script src="route.js?v=5"></script><script src="relay.js?v=2"></script>
 <script>{
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`),BUF=3,KEEP=10; // 提早幾分鐘回到、獵人的紅圈幾分鐘後自動取消
 const key=(location.hash.match(/k=([\w-]{20,})/)||[])[1],pad=n=>String(n).padStart(2,'0'),clock=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
 const nav=(p,by)=>`https://www.google.com/maps/dir/?api=1&destination=${p[0]},${p[1]}&travelmode=${by||'walking'}`,bus=p=>`<a class="btn wide" href="${nav(p,'transit')}">查公車、捷運怎麼搭</a>`;
 const trip=r=>r?`<p class="warn"><b>搭捷運比較快：</b>走 ${mins(r.walk1)} 分鐘到${esc(r.from.name)}站，搭到${esc(r.to.name)}站，再走 ${mins(r.walk2)} 分鐘。</p>`:'';
-let D,W,T,map,layer,leg,meM,accC,st={done:[],skip:[],must:[],first:null,zones:[],deadline:0,speed:67,share:false};
+let D,W,T,map,layer,leg,meM,accC,st={done:[],skip:[],must:[],first:null,zones:[],deadline:0,speed:67,share:false,meal:'12:00',eatAt:0};
 let pos=null,acc=0,fixAt=0,manual=false,gps='wait',watch=null,head=null,compass=false,turn=0,follow=true;
 let plan=null,free=[],F=null,missed=[],note='',view=null,mode=null,arr={},homeNow=null,level=0,acked=0,beepAt=0,drawAt=0,zoneKey='';
 let sug='';const suggest=()=>{const d=new Date(Date.now()+36e5);d.setMinutes(Math.ceil(d.getMinutes()/5)*5,0,0);sug=clock(d)}; // iPhone 的空白時間欄看不出能按，先填一小時後
@@ -88,9 +89,12 @@ function phase(){
 }
 
 /* ---- 路線 ---- */
-const spent=()=>Object.fromEntries(Object.entries(arr).map(([i,t])=>[i,(Date.now()-t)/6e4]));
-const opts=()=>({out:gone(),must:new Set(st.must),first:st.first||undefined,spent:spent()});
-const worth=r=>[...r.seq.map(j=>T[W.C[j].task]),...r.free.map(byId)].reduce((a,t)=>a+t.pts+(st.must.includes(t.id)?1e5:0),0),go=(s,f)=>Route.follow(W,me(),s,st.speed,spent(),f),sig=()=>plan.join()+'/'+free.join();
+const eat=()=>D.meal&&st.meal&&!gone().has(D.meal.id)?D.meal.id:0,mealTs=()=>{const d=new Date(S.start||Date.now());d.setHours(+st.meal.slice(0,2),+st.meal.slice(3),0,0);return +d}; // 吃飯：到了選好的時間就從當時的位置找餐廳
+const musts=()=>new Set(eat()?[...st.must,eat()]:st.must),brk=()=>st.first&&free.includes(st.first)?{id:st.first,at:0}:eat()?{id:eat(),at:Math.max(0,(mealTs()-Date.now())/6e4-wait())}:undefined;
+function mealCheck(){const i=eat(),n=Date.now();if(!i||!pos||st.eatAt||n<mealTs()||n<S.start||n>S.end)return;st.first=i;st.eatAt=n;view=null;note='';store();update(true);push(true)}
+const spent=()=>({...Object.fromEntries(Object.entries(arr).map(([i,t])=>[i,(Date.now()-t)/6e4])),...(st.eatAt&&D.meal?{[D.meal.id]:(Date.now()-st.eatAt)/6e4}:{})});
+const opts=()=>({out:gone(),must:musts(),first:st.first||undefined,spent:spent()});
+const worth=r=>[...r.seq.map(j=>T[W.C[j].task]),...r.free.map(byId)].reduce((a,t)=>a+t.pts+(musts().has(t.id)?1e5:0),0),go=(s,f)=>Route.follow(W,me(),s,st.speed,spent(),f,brk()),sig=()=>plan.join()+'/'+free.join();
 function zones(){const live=st.zones.filter(z=>Date.now()-z.t<KEEP*6e4),k=live.map(z=>z.p).join('|');if(live.length!==st.zones.length){st.zones=live;store()}if(k===zoneKey)return false;zoneKey=k;Route.avoid(W,live.map(z=>z.p));return true}
 function replan(){
   const r=Route.solve(W,me(),avail(),st.speed,opts());
@@ -126,19 +130,20 @@ function buttons(t){
 function status(t){
   if(st.done.includes(t.id))return '做完了';if(st.skip.includes(t.id))return '你選了不做';if(!F)return '';
   const k=F.stops.findIndex(s=>s.task.id===t.id);if(k>=0)return `第 ${k+1} 站，大約 ${clock(Date.now()+(wait()+F.stops[k].arrive)*6e4)} 到`;
-  if(free.includes(t.id))return '路上順便做，哪裡都可以';if(t.hand&&!st.must.includes(t.id)&&st.first!==t.id)return `不會自動排：${t.hand}。想做就按「一定要做」。`;
+  if(mealName(t)&&eat()&&free.includes(t.id))return st.first===t.id?'現在吃飯':`${st.meal} 會從你當時的位置找餐廳`;if(free.includes(t.id))return '路上順便做，哪裡都可以';if(t.hand&&!st.must.includes(t.id)&&st.first!==t.id)return `不會自動排：${t.hand}。想做就按「一定要做」。`;
   return t.at.length&&W.C.filter(c=>T[c.task].id===t.id).every(c=>c.bad)?'沒排到：附近有獵人':'沒排到：時間不夠，或別的分數比較高';
 }
 const body=t=>`<p class="place">${esc(t.place)}</p><p class="text">${esc(t.text)}</p>${t.link?`<div class="row"><a class="btn wide" href="${esc(t.link.url)}" target="_blank" rel="noopener noreferrer">${esc(t.link.label)}</a></div>`:''}`;
-const look=t=>`<div class="row"><a class="btn wide" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(t.find)}" target="_blank" rel="noopener">在 Google 地圖找地方</a></div>`;
+const mealName=t=>D.meal&&t.id===D.meal.id,foods=t=>{if(!mealName(t)||!pos||far())return '';const z=st.zones.map(z=>z.p),a=D.food.map(f=>[f[0],Route.dist(pos,[f[1],f[2]]),[f[1],f[2]]]).filter(f=>!z.some(p=>Route.dist(p,f[2])<Route.ZONE)).sort((a,b)=>a[1]-b[1]).slice(0,6);return `<p><b>離你最近的店</b>（不確定今天有沒有開）</p><div class="row">${a.map(f=>`<a class="btn wide" href="${nav(f[2])}" style="justify-content:space-between;gap:12px"><span>${esc(f[0])}</span><span style="white-space:nowrap">走 ${mins(f[1]*1.3)} 分</span></a>`).join('')}</div>`};
+const look=t=>mealName(t)?`<div class="row"><a class="btn main wide" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('餐廳')}" target="_blank" rel="noopener">看附近現在有開的餐廳</a></div>`:`<div class="row"><a class="btn wide" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(t.find)}" target="_blank" rel="noopener">在 Google 地圖找地方</a></div>`;
 const gmap=()=>`<p class="sub">開著 Google 地圖時，這裡的提醒聲不會響${st.zones.length?'，它也不會避開獵人，請照上面的橘線走':''}。</p>`;
 const at=t=>{const s=F&&F.stops.find(s=>s.task.id===t.id);return s?s.at:t.at[0]};
 function card(){
   if(!st.deadline||view==='time')return `<h1>幾點前要回到 ${esc(D.base.name)}？</h1><div class="row">${[30,45,60,90].map(m=>`<button type="button" class="main" data-m="${m}">${m} 分後</button>`).join('')}</div><div class="row"><input type="time" id="dl" aria-label="回來的時間" value="${st.deadline?clock(st.deadline):sug}"><button type="button" data-a="time">用這個時間</button></div>${st.deadline?btn('back',0,'不改了'):'<p class="sub">選好就會排路線。iPhone 會問「位置」和「動作與方向」，都按「允許」。</p>'}`;
   const tip=(pos&&far()?`<p class="warn">你離 ${esc(D.base.name)} ${(Route.dist(pos,D.base.at)/1000).toFixed(1)} 公里，所以先當成從那裡出發排給你看。到附近就會改用你的位置。</p>`:'')+(note?`<p class="warn">${esc(note)}</p>`:'')+(missed.length?`<p class="warn">時間不夠，「一定要做」的排不進去：${esc(names(missed))}</p>`:'');
-  if(typeof view==='number'){const t=byId(view);return `<p class="sub">${status(t)}</p><h1>${t.id}. ${esc(t.name)} +${t.pts}</h1>${body(t)}${t.at.length?`<div class="row"><a class="btn main wide" href="${nav(at(t))}">開 Google 地圖導航</a>${bus(at(t))}</div>${gmap()}`:look(t)}${buttons(t)}<div class="row">${btn('back',0,'回到下一站','wide')}</div>`}
+  if(typeof view==='number'){const t=byId(view);return `<p class="sub">${status(t)}</p><h1>${t.id}. ${esc(t.name)} +${t.pts}</h1>${body(t)}${t.at.length?`<div class="row"><a class="btn main wide" href="${nav(at(t))}">開 Google 地圖導航</a>${bus(at(t))}</div>${gmap()}`:look(t)+foods(t)}${buttons(t)}<div class="row">${btn('back',0,'回到下一站','wide')}</div>`}
   if(!F)return '<h1>等定位好就會排路線</h1>';
-  const z=st.first&&free.includes(st.first)&&byId(st.first);if(z)return tip+`<p class="sub">你選了先做這個，哪裡都可以做</p><h1>${z.id}. ${esc(z.name)} +${z.pts}</h1>${body(z)}${look(z)}${buttons(z)}`;
+  const z=st.first&&free.includes(st.first)&&byId(st.first);if(z)return tip+`<p class="sub">${mealName(z)?'吃飯時間到了，從你現在的位置找最近的店。吃完按「做完了」，路線會從那裡接著排':'你選了先做這個，哪裡都可以做'}</p><h1>${z.id}. ${esc(z.name)} +${z.pts}</h1>${body(z)}${look(z)}${foods(z)}${buttons(z)}`;
   const n=F.stops[0];if(n)return tip+`<p class="sub">${wait()?`${clock(S.start)} 出發，第一站大約 ${Math.ceil(n.mins)} 分鐘`:here(n)?'你到了，開始做任務':n.ride?`下一站，大約 ${Math.ceil(n.mins)} 分鐘`:`下一站，走 ${mins(n.meters)} 分鐘（約 ${Math.round(n.meters/10)*10} 公尺）`}</p><h1>${n.task.id}. ${esc(n.task.name)} +${n.task.pts}</h1>${trip(n.ride)}${body(n.task)}<div class="row"><a class="btn main wide" href="${nav(n.at,n.ride&&'transit')}">開 Google 地圖導航</a>${n.ride?'':bus(n.at)}</div>${gmap()}${buttons(n.task)}`;
   if(free.length)return tip+'<h1>剩下的在附近就能做</h1><p>看下面「路上順便做」，做完就回集合點。</p>';
   return tip+(homeNow<60&&!far()?`<h1>你已經在 ${esc(D.base.name)}附近</h1>`:`<p class="sub">走 ${mins(homeNow)} 分鐘（約 ${Math.round(homeNow/10)*10} 公尺）</p><h1>現在回 ${esc(D.base.name)}</h1><div class="row"><a class="btn main wide" href="${nav(D.base.at)}">開 Google 地圖導航</a></div>${gmap()}`);
@@ -148,7 +153,8 @@ function draw(){
   const now=Date.now();
   $('score').textContent=T.filter(t=>st.done.includes(t.id)).reduce((s,t)=>s+t.pts,D.startScore||0)+' 分';
   set('now',card());$('plan').hidden=!F;
-  if(F)set('list',F.stops.map(s=>`<li><button type="button" data-a="see" data-i="${s.task.id}"><time>${clock(now+(wait()+s.arrive)*6e4)}</time><span>${s.task.id}. ${esc(s.task.name)}</span><b>+${s.task.pts}</b></button></li>`).join('')+`<li><button type="button" data-a="home"><time>${clock(now+(wait()+F.end)*6e4)}</time><span>回到 ${esc(D.base.name)}</span><b>+${D.base.bonus}</b></button></li>`);
+  const bk=F&&brk(),rows=F?F.stops.map(s=>[s.arrive,s.task]):[];if(bk&&free.includes(bk.id)){const k=rows.findIndex(r=>r[0]>=bk.at);rows.splice(k<0?rows.length:k,0,[bk.at,byId(bk.id)])}
+  if(F)set('list',rows.map(([m,t])=>`<li><button type="button" data-a="see" data-i="${t.id}"><time>${clock(now+(wait()+m)*6e4)}</time><span>${t.id}. ${esc(t.name)}</span><b>+${t.pts}</b></button></li>`).join('')+`<li><button type="button" data-a="home"><time>${clock(now+(wait()+F.end)*6e4)}</time><span>回到 ${esc(D.base.name)}</span><b>+${D.base.bonus}</b></button></li>`);
   $('easy').hidden=!F||!free.length;if(F)set('easyList',free.map(byId).map(t=>`<article><h3><span class="no">${t.id}</span><span>${esc(t.name)}</span><b>+${t.pts}</b></h3>${body(t)}${look(t)}${buttons(t)}</article>`).join(''));
   const nx=F&&F.stops[0]?F.stops[0].task.id:0,inn=new Set(F?[...F.stops.map(s=>s.task.id),...free]:[]),g=gone();
   set('all',T.map(t=>`<article class="${g.has(t.id)?'fade':''}"><h3><span class="no ${t.id===nx?'next':inn.has(t.id)?'':'off'}">${t.id}</span><span>${esc(t.name)}</span><b>+${t.pts}</b></h3><p class="sub">${status(t)}</p>${body(t)}${buttons(t)}</article>`).join(''));
@@ -210,7 +216,7 @@ async function push(force){
   if(!key||!st.share||!pos)return;if(sending){more=more||force;return}
   const moved=sentPos?Route.dist(pos,sentPos):1e9;if(!force&&!(moved>20&&Date.now()-sentAt>15e3)&&Date.now()-sentAt<6e4)return;
   sending=true;sentAt=Date.now();sentPos=pos;
-  try{await Relay.send(key,{t:manual?Date.now():fixAt,pos,acc:manual?null:Math.round(acc),head:head===null?null:Math.round(head),version:D.version,deadline:st.deadline,speed:st.speed,done:st.done,skip:st.skip,must:st.must,first:st.first,zones:st.zones});if(st.share)$('shareMsg').textContent=`${clock(Date.now())} 已傳給 Claude。取消打勾就停止。`}
+  try{await Relay.send(key,{t:manual?Date.now():fixAt,pos,acc:manual?null:Math.round(acc),head:head===null?null:Math.round(head),version:D.version,deadline:st.deadline,speed:st.speed,done:st.done,skip:st.skip,must:[...musts()],first:st.first,zones:st.zones});if(st.share)$('shareMsg').textContent=`${clock(Date.now())} 已傳給 Claude。取消打勾就停止。`}
   catch{$('shareMsg').textContent='剛剛沒傳出去，等一下會再試。'}
   sending=false;if(!st.share)return wipe();if(more){more=false;push(true)}
 }
@@ -227,26 +233,26 @@ function act(a,i){
   if(a==='back'){view=null;return render()}if(a==='see'){view=i;render();return scrollTo({top:0,behavior:'smooth'})}
   if(a==='home'){return map.setView(D.base.at,17,STILL),scrollTo({top:0,behavior:'smooth'})}
   if(a==='ack'){acked=i;return alarm()}if(a==='gps')return locate();if(a==='tap'){hint('在地圖上點你的位置','me');return scrollTo({top:0,behavior:'smooth'})}
-  if(a==='first')st.first=st.first===i?null:i;
+  if(a==='first'){st.first=st.first===i?null:i;if(D.meal&&i===D.meal.id){if(st.first)st.eatAt=Date.now();else st.meal='',st.eatAt=0,speeds()}}
   else if(a==='must')st.must.includes(i)?drop('must'):st.must.push(i);
   else{drop('done');drop('skip');if(a!=='undo'){st[a].push(i);drop('must');if(st.first===i)st.first=null}}
   delete arr[i];view=null;note='';store();update(true);push(true);
 }
-function speeds(){$('spd').innerHTML=[[52,'慢'],[67,'正常'],[95,'小跑']].map(([v,t])=>`<button type="button" data-v="${v}" class="t ${st.speed===v?'on':''}" aria-pressed="${st.speed===v}">${t}</button>`).join('')}
+function speeds(){$('spd').innerHTML=[[52,'慢'],[67,'正常'],[95,'小跑']].map(([v,t])=>`<button type="button" data-v="${v}" class="t ${st.speed===v?'on':''}" aria-pressed="${st.speed===v}">${t}</button>`).join('');if(D.meal){$('mealBox').hidden=false;$('mealRow').innerHTML=['11:45','12:00','12:15','12:30','12:45',''].map(v=>`<button type="button" data-e="${v}" class="t ${st.meal===v?'on':''}" aria-pressed="${st.meal===v}">${v||'不排吃飯'}</button>`).join('')}}
 function wire(){
-  addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-a],[data-m],[data-v]');if(!b)return;const d=b.dataset;if(d.m)setTime(Date.now()+d.m*6e4);else if(d.v){st.speed=+d.v;store();speeds();note='';update(true);push(true)}else act(d.a,+d.i)});
+  addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-a],[data-m],[data-v],[data-e]');if(!b)return;const d=b.dataset;if(d.m)setTime(Date.now()+d.m*6e4);else if('e' in d){st.meal=d.e;st.eatAt=0;if(D.meal&&st.first===D.meal.id)st.first=null;store();speeds();note='';update(true);push(true)}else if(d.v){st.speed=+d.v;store();speeds();note='';update(true);push(true)}else act(d.a,+d.i)});
   $('edit').onclick=()=>{suggest();view='time';render();scrollTo({top:0,behavior:'smooth'})};
   $('again').onclick=()=>{note='';update(true);push(true)};$('beep').onclick=()=>play(LOUD);$('ori').onclick=()=>orient(true);
   $('mine').onclick=()=>{follow=true;if(pos)map.setView(pos,Math.max(17,map.getZoom()),STILL);else locate()};
   $('hunt').onclick=()=>mode==='zone'?unhint():hint('在地圖上點獵人的位置','zone');$('hintX').onclick=unhint;$('near').onclick=()=>avoid([...pos]);
-  let sure=0;$('reset').onclick=()=>{const b=$('reset');if(Date.now()-sure>4e3){sure=Date.now();b.textContent='再按一次就清除';setTimeout(()=>b.textContent='清除紀錄',4e3);return}sure=0;b.textContent='清除紀錄';Object.assign(st,{done:[],skip:[],must:[],first:null,zones:[]});arr={};view=null;note='';store();update(true);push(true)};
+  let sure=0;$('reset').onclick=()=>{const b=$('reset');if(Date.now()-sure>4e3){sure=Date.now();b.textContent='再按一次就清除';setTimeout(()=>b.textContent='清除紀錄',4e3);return}sure=0;b.textContent='清除紀錄';Object.assign(st,{done:[],skip:[],must:[],first:null,zones:[],eatAt:0});arr={};view=null;note='';store();update(true);push(true)};
   map.on('dragstart',()=>{follow=false});
   map.on('click',e=>{const p=[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)];
     if(mode==='zone')avoid(p);
     else if(mode==='me'){unhint();if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}manual=true;gps='manual';pos=p;acc=0;note='';update(true);push(true)}});
   $('shareBox').hidden=!key;$('share').checked=st.share;$('share').onchange=e=>{st.share=e.target.checked;store();$('shareMsg').textContent=st.share?(pos?'傳送中…':'等定位好就會傳。'):'已停止傳送。';if(st.share)push(true);else if(!sending)wipe()};
   addEventListener('visibilitychange',()=>{if(document.hidden)return;awake();if(!manual)locate();update()});
-  setInterval(()=>{if(st.deadline){const s=Math.round((st.deadline-Date.now())/1e3),a=Math.abs(s);$('left').textContent=(s<0?'晚 ':'')+Math.floor(a/60)+':'+pad(a%60)}alarm();phase();if(Date.now()-drawAt>15e3){drawAt=Date.now();update();push()}},1000);
+  setInterval(()=>{if(st.deadline){const s=Math.round((st.deadline-Date.now())/1e3),a=Math.abs(s);$('left').textContent=(s<0?'晚 ':'')+Math.floor(a/60)+':'+pad(a%60)}alarm();phase();mealCheck();if(Date.now()-drawAt>15e3){drawAt=Date.now();update();push()}},1000);
 }
 (async()=>{try{
   D=await(await fetch('data.json?'+Date.now(),{cache:'no-store'})).json();T=D.tasks;W=Route.world(D);
