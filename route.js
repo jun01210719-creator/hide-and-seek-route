@@ -34,44 +34,62 @@
   }
   function world(data, zones = []) {
     const G = net(data.graph), C = []; data.tasks.forEach((t, i) => t.at.forEach(p => C.push({ task: i, p, s: G.snap(p) })));
-    const W = { G, C, base: G.snap(data.base.at), data }; avoid(W, zones); return W;
+    const W = { G, C, base: G.snap(data.base.at), data, metro: true, S: (data.metro ? data.metro.stations : []).map(s => G.snap(s.at)) }; avoid(W, zones); return W;
   }
+  /* 兩點之間最快的走法：走路，或走到捷運站搭車（要省 2 分鐘以上才搭）。t 分鐘、m 走路公尺 */
+  const near = (W, f) => (f.st ??= W.S.map(s => f.to(s)));
+  function hop(W, f, g, m, speed) {
+    const walk = m / speed; let r = { t: walk, m }; if (!W.metro || !W.S.length) return r;
+    const a = near(W, f), b = near(W, g), { enter, hop, stations: s } = W.data.metro;
+    for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) if (s[i].n !== s[j].n) { const t = (a[i] + b[j]) / speed + enter + hop * Math.abs(s[i].n - s[j].n); if (t + 2 < walk && t < r.t) r = { t, m: a[i] + b[j], i, j, walk1: a[i], walk2: b[j] }; }
+    return r;
+  }
+  const track = (W, f, g, s, h) => h.i == null ? f.path(s) : [...f.path(W.S[h.i]), ...g.path(W.S[h.j]).reverse()];
+  const ride = (W, h) => h.i == null ? null : { from: W.data.metro.stations[h.i], to: W.data.metro.stations[h.j], walk1: h.walk1, walk2: h.walk2 };
   /* 獵人改變時重算所有點之間的走法 */
   function avoid(W, zones) {
-    const { G, C, base } = W; G.avoid(zones);
+    const { G, C, base } = W; G.avoid(zones); W.baseF = G.from(base);
     C.forEach(c => { c.f = G.from(c.s); c.home = c.f.to(base); c.bad = zones.some(z => dist(z, c.p) < ZONE); }); C.forEach(c => { c.d = C.map(e => c.f.to(e.s)); });
   }
   /* 在 mins 分鐘內回到集合點：先排進最多「一定要做」，再求總分最高，同分取最省時間。
      o.out 不排的任務、o.must 一定要做、o.first 第一站、o.spent {id: 這站已經花掉的分鐘} */
-  function solve(W, pos, mins, speed, o = {}, width = 4000) {
-    const { G, C, base, data } = W, T = data.tasks, out = o.out || new Set(), must = o.must || new Set(), f = G.from(G.snap(pos)), home = f.to(base) / speed, bit = T.map((_, i) => 2 ** i);
-    const has = (m, i) => Math.floor(m / bit[i]) % 2 === 1, start = C.map(c => f.to(c.s) / speed), need = T.map(t => took(t, o.spent)), pts = T.map(t => t.pts + (must.has(t.id) ? 1e5 : 0));
-    const ok = C.map(c => { const id = T[c.task].id; return !out.has(id) && (!c.bad || must.has(id) || o.first === id); });
+  /* 沒有定點的任務（at 是空的）不用走路，用背包問題塞進剩下的時間，結果放 free。
+     有 hand 的任務不自動排，選了「先做」或「一定要做」才排。 */
+  function solve(W, pos, mins, speed, o = {}, width = 1200) {
+    const { G, C, base, data } = W, T = data.tasks, out = o.out || new Set(), must = o.must || new Set(), f = G.from(G.snap(pos)), home = hop(W, f, W.baseF, f.to(base), speed).t, bit = T.map((_, i) => 2 ** i);
+    const has = (m, i) => Math.floor(m / bit[i]) % 2 === 1, start = C.map(c => hop(W, f, c.f, f.to(c.s), speed).t), back = C.map(c => hop(W, c.f, W.baseF, c.home, speed).t), way = C.map(c => C.map((e, j) => hop(W, c.f, e.f, c.d[j], speed).t)), need = T.map(t => took(t, o.spent)), pts = T.map(t => t.pts + (must.has(t.id) ? 1e5 : 0));
+    const ok = C.map(c => { const id = T[c.task].id; return !out.has(id) && (!T[c.task].hand || must.has(id) || o.first === id) && (!c.bad || must.has(id) || o.first === id); });
+    const loose = T.map((t, i) => i).filter(i => !T[i].at.length && !out.has(T[i].id) && (!T[i].hand || must.has(T[i].id) || o.first === T[i].id));
+    let sets = [{ t: 0, p: 0, ids: [] }]; // 不用走路的任務：每種花費時間能拿到的最高分
+    for (const i of loose) { const all = sets.concat(sets.map(s => ({ t: s.t + need[i], p: s.p + pts[i] + (o.first === T[i].id ? 1e7 : 0), ids: [...s.ids, T[i].id] }))).sort((a, b) => a.t - b.t || b.p - a.p); sets = []; let top = -1; for (const s of all) if (s.p > top) { sets.push(s); top = s.p; } }
+    const fill = m => { let a = 0, b = sets.length - 1; while (a < b) { const c = (a + b + 1) >> 1; if (sets[c].t <= m) a = c; else b = c - 1; } return sets[a]; };
     const run = first => {
-      let best = { p: 0, end: home, st: null }, layer = [{ m: 0, c: -1, t: 0, p: 0, prev: null }];
+      const s0 = fill(mins - home); let best = { p: s0.p, end: home + s0.t, st: null, free: s0.ids }, layer = [{ m: 0, c: -1, t: 0, p: 0, prev: null }];
       while (layer.length) {
         const next = new Map();
         for (const x of layer) for (let j = 0; j < C.length; j++) {
           const i = C[j].task; if (!ok[j] || has(x.m, i) || (first && x.c < 0 && T[i].id !== first)) continue;
-          const t = x.t + (x.c < 0 ? start[j] : C[x.c].d[j] / speed) + need[i], e = t + C[j].home / speed; if (e > mins) continue;
+          const t = x.t + (x.c < 0 ? start[j] : way[x.c][j]) + need[i], e = t + back[j]; if (e > mins) continue;
           const m = x.m + bit[i], key = m * 256 + j, q = next.get(key); if (q && q.t <= t) continue;
           const y = { m, c: j, t, p: x.p + pts[i], prev: x }; next.set(key, y);
-          if (y.p > best.p || (y.p === best.p && e < best.end)) best = { p: y.p, end: e, st: y };
+          const s = fill(mins - e), p = y.p + s.p, z = e + s.t; if (p > best.p || (p === best.p && z < best.end)) best = { p, end: z, st: y, free: s.ids };
         }
         layer = [...next.values()]; if (layer.length > width) layer = layer.sort((a, b) => (b.p - 15 * b.t) - (a.p - 15 * a.t)).slice(0, width);
       }
-      const seq = []; for (let x = best.st; x && x.c >= 0; x = x.prev) seq.unshift(x.c); return seq;
+      const seq = []; for (let x = best.st; x && x.c >= 0; x = x.prev) seq.unshift(x.c); return { seq, free: best.free };
     };
-    let seq = run(o.first), firstFail = false; if (o.first && !seq.length) { firstFail = true; seq = run(null); }
-    const inn = new Set(seq.map(j => T[C[j].task].id));
-    return { seq, late: home > mins, firstFail, missed: T.filter(t => must.has(t.id) && !out.has(t.id) && !inn.has(t.id)).map(t => t.id) };
+    const walk = o.first && T.some(t => t.id === o.first && t.at.length); let { seq, free } = run(walk ? o.first : null), firstFail = false;
+    if (o.first && !(walk ? seq.length : free.includes(o.first))) { firstFail = true; if (walk) ({ seq, free } = run(null)); }
+    const inn = new Set([...seq.map(j => T[C[j].task].id), ...free]);
+    return { seq, free, late: home > mins, firstFail, missed: T.filter(t => must.has(t.id) && !out.has(t.id) && !inn.has(t.id)).map(t => t.id) };
   }
   const took = (t, spent) => Math.max(1, t.mins - ((spent && spent[t.id]) || 0));
   /* 依固定順序算每一站抵達時間（分鐘）與路徑 */
-  function follow(W, pos, seq, speed, spent) {
+  function follow(W, pos, seq, speed, spent, free = []) { // free 的時間平均攤在後面各站之間
     const { G, C, base, data } = W; let f = G.from(G.snap(pos)), t = 0; const homeNow = f.to(base), stops = [];
-    for (const j of seq) { const c = C[j], m = f.to(c.s), task = data.tasks[c.task]; t += m / speed; stops.push({ task, at: c.p, meters: m, arrive: t, path: f.path(c.s) }); t += took(task, spent); f = c.f; }
-    const m = f.to(base); return { stops, homeNow, homeMeters: m, end: t + m / speed, homePath: f.path(base) };
+    for (const j of seq) { const c = C[j], h = hop(W, f, c.f, f.to(c.s), speed), task = data.tasks[c.task]; t += h.t; stops.push({ task, at: c.p, meters: h.m, mins: h.t, ride: ride(W, h), arrive: t, path: track(W, f, c.f, c.s, h) }); t += took(task, spent); f = c.f; }
+    const extra = free.reduce((s, i) => s + took(data.tasks.find(t => t.id === i), spent), 0); stops.forEach((s, k) => { s.arrive += extra * k / stops.length; });
+    const h = hop(W, f, W.baseF, f.to(base), speed); return { stops, homeNow, homeMeters: h.m, homeRide: ride(W, h), end: t + extra + h.t, homePath: track(W, f, W.baseF, base, h) };
   }
   root.Route = { world, avoid, solve, follow, dist, ZONE };
 })(globalThis);

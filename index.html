@@ -13,6 +13,7 @@ button.main,a.btn.main{background:var(--hot);border-color:var(--hot);color:#1b15
 header{background:var(--blue);color:#fff;padding:calc(6px + env(safe-area-inset-top)) 16px 6px;display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:0;z-index:1100}
 header button{background:none;border:0;color:#fff;padding:0;text-align:left;display:block}
 header b{font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums;display:block}header small{font-size:14px;font-weight:400}
+#phase{margin:0;padding:6px 16px;background:#ffe9a8;font-size:17px;font-weight:700}#phase.hunt{background:#ffd9d6;color:#8f1111}#phase.out{background:var(--red);color:#fff}
 .red header{background:var(--red)}
 #box{position:relative}#map{height:46vh;height:46svh;min-height:270px;background:#e6eaf0;z-index:0}
 .over{position:absolute;z-index:1000;display:flex;flex-direction:column;gap:8px}.over button{box-shadow:0 1px 5px #0006;font-size:16px;min-height:46px}
@@ -42,54 +43,72 @@ label.sw{display:flex;gap:12px;align-items:center;margin-top:18px;padding:12px;b
 [hidden]{display:none!important}
 </style></head><body>
 <header><button id="edit" type="button"><small id="cap">離集合還有（點這裡改）</small><b id="left">--:--</b></button><div style="text-align:right"><small id="gps">定位中…</small><b id="score">0 分</b></div></header>
+<p id="phase" role="status" hidden></p>
 <div id="box"><div id="map" aria-label="地圖"></div>
 <div class="over" id="bl"><button type="button" id="hunt">看到獵人</button></div>
 <div class="over" id="tr"><button type="button" id="ori" hidden>顯示我的朝向</button><button type="button" id="mine">我的位置</button></div>
 </div>
 <div id="hint" hidden><span id="hintText"></span><button type="button" id="near">就在我旁邊</button><button type="button" id="hintX">取消</button></div>
-<p class="key" id="key"><span><i style="background:#0a7cff"></i>我，扇形是面對的方向</span><span><i style="background:#ffd21f"></i>下一站</span><span><i style="background:#123f8c"></i>之後要去</span><span><i style="background:#6b7585"></i>沒排到</span><span><i style="background:#c81e1e;border-radius:3px"></i>集合點</span></p>
+<p class="key" id="key"><span><i style="background:#0a7cff"></i>我，扇形是面對的方向</span><span><i style="background:#ffd21f"></i>下一站</span><span><i style="background:#123f8c"></i>之後要去</span><span><i style="background:#6b7585"></i>沒排到</span><span><i style="background:#c81e1e;border-radius:3px"></i>集合點</span><span id="keyB" hidden><i style="border-radius:0;height:0;border-top:3px dashed #c81e1e;vertical-align:4px;width:20px"></i>邊界</span></p>
 <main><div id="alarm" role="alert" hidden></div><div id="gpsBox"></div><div id="now"><p>載入中…</p></div>
 <label class="sw" id="shareBox" hidden><input type="checkbox" id="share"><span><b>讓 Claude 看到我的位置</b><br><span class="sub" id="shareMsg">打勾才會傳。位置會先加密，再經公開轉傳站送出。</span></span></label>
+<div id="easy" hidden><h2>路上順便做</h2><p class="sub">這些在紅色虛線裡哪裡都能做，看到適合的地方就停下來做。時間已經算進路線。</p><div id="easyList"></div></div>
 <div id="plan" hidden><h2>接下來的順序</h2><ol id="list"></ol><div class="row"><button id="again" type="button" class="wide">重新排路線</button></div></div>
 <h2>全部任務</h2><div id="all"></div>
-<h2>設定</h2><p>走路速度</p><div class="row" id="spd"></div>
+<h2>設定</h2><p>怎麼移動</p><div class="row" id="spd"></div>
 <div class="row"><button id="beep" type="button">試聽提醒聲</button><button id="reset" type="button">清除紀錄</button></div>
 <p class="sub">這個網頁要開在螢幕上，位置才會更新，提醒聲才會響。</p>
 <p class="sub" id="ver"></p></main>
-<script src="leaflet.js"></script><script src="route.js?v=2"></script><script src="relay.js?v=2"></script>
+<script src="leaflet.js"></script><script src="route.js?v=4"></script><script src="relay.js?v=2"></script>
 <script>{
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`),BUF=3,KEEP=10; // 提早幾分鐘回到、獵人的紅圈幾分鐘後自動取消
 const key=(location.hash.match(/k=([\w-]{20,})/)||[])[1],pad=n=>String(n).padStart(2,'0'),clock=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
-const nav=p=>`https://www.google.com/maps/dir/?api=1&destination=${p[0]},${p[1]}&travelmode=walking`;
+const nav=(p,by)=>`https://www.google.com/maps/dir/?api=1&destination=${p[0]},${p[1]}&travelmode=${by||'walking'}`,bus=p=>`<a class="btn wide" href="${nav(p,'transit')}">查公車、捷運怎麼搭</a>`;
+const trip=r=>r?`<p class="warn"><b>搭捷運比較快：</b>走 ${mins(r.walk1)} 分鐘到${esc(r.from.name)}站，搭到${esc(r.to.name)}站，再走 ${mins(r.walk2)} 分鐘。</p>`:'';
 let D,W,T,map,layer,leg,meM,accC,st={done:[],skip:[],must:[],first:null,zones:[],deadline:0,speed:67,share:false};
 let pos=null,acc=0,fixAt=0,manual=false,gps='wait',watch=null,head=null,compass=false,turn=0,follow=true;
-let plan=null,F=null,missed=[],note='',view=null,mode=null,arr={},homeNow=null,level=0,acked=0,beepAt=0,drawAt=0,zoneKey='';
+let plan=null,free=[],F=null,missed=[],note='',view=null,mode=null,arr={},homeNow=null,level=0,acked=0,beepAt=0,drawAt=0,zoneKey='';
 let sug='';const suggest=()=>{const d=new Date(Date.now()+36e5);d.setMinutes(Math.ceil(d.getMinutes()/5)*5,0,0);sug=clock(d)}; // iPhone 的空白時間欄看不出能按，先填一小時後
 const byId=i=>T.find(t=>t.id===i),store=()=>{try{localStorage.setItem('hs:'+D.version,JSON.stringify(st))}catch{}};
 const left=()=>(st.deadline-Date.now())/6e4,gone=()=>new Set([...st.done,...st.skip]),mins=m=>Math.max(1,Math.round(m/st.speed)),names=a=>a.map(i=>`「${byId(i).name}」`).join('、');
 
+/* ---- 時間軸與邊界 ---- */
+const S={},wait=()=>S.start?Math.max(0,(S.start-Date.now())/6e4):0,avail=()=>left()-BUF-wait(); // 還沒開始就從開始時間算起
+function outside(){ // 超出邊界幾公尺；在裡面是 0
+  const B=D.bounds;if(!B||!pos)return 0;const c=Math.cos(pos[0]*Math.PI/180);let r=false,m=1e9;
+  for(let i=0,j=B.length-1;i<B.length;j=i++){const a=B[i],b=B[j];if((a[0]>pos[0])!==(b[0]>pos[0])&&pos[1]<(b[1]-a[1])*(pos[0]-a[0])/(b[0]-a[0])+a[1])r=!r;
+    const vx=(b[1]-a[1])*c,vy=b[0]-a[0],t=Math.max(0,Math.min(1,((pos[1]-a[1])*c*vx+(pos[0]-a[0])*vy)/(vx*vx+vy*vy)));m=Math.min(m,Route.dist(pos,[a[0]+t*vy,a[1]+t*(b[1]-a[1])]))}
+  return r?0:m;
+}
+function phase(){
+  const n=Date.now(),e=$('phase');if(!S.end||n>S.end+36e5){e.hidden=true;return}
+  const m=t=>`還有 ${Math.ceil((t-n)/6e4)} 分`,o=pos&&!far()&&acc<60?outside():0,out=o>25&&n>=S.start&&n<S.end;
+  const t=out?`你可能超出邊界約 ${Math.round(o/10)*10} 公尺，快回紅色虛線裡面`:n<S.start?`${clock(S.start)} 才開始，${m(S.start)}`:n<S.hunt?`獵人 ${clock(S.hunt)} 出動，${m(S.hunt)}`:n<S.stop?`獵人正在抓人，${clock(S.stop)} 停抓，${m(S.stop)}`:n<S.end?`獵人停抓了，${clock(S.end)} 前回到${D.base.name}`:'時間到了';
+  e.hidden=false;e.className=out?'out':n>=S.hunt&&n<S.stop?'hunt':'';if(e.textContent!==t)e.textContent=t;
+}
+
 /* ---- 路線 ---- */
 const spent=()=>Object.fromEntries(Object.entries(arr).map(([i,t])=>[i,(Date.now()-t)/6e4]));
 const opts=()=>({out:gone(),must:new Set(st.must),first:st.first||undefined,spent:spent()});
-const worth=s=>s.reduce((a,j)=>{const t=T[W.C[j].task];return a+t.pts+(st.must.includes(t.id)?1e5:0)},0);
+const worth=r=>[...r.seq.map(j=>T[W.C[j].task]),...r.free.map(byId)].reduce((a,t)=>a+t.pts+(st.must.includes(t.id)?1e5:0),0),go=(s,f)=>Route.follow(W,me(),s,st.speed,spent(),f),sig=()=>plan.join()+'/'+free.join();
 function zones(){const live=st.zones.filter(z=>Date.now()-z.t<KEEP*6e4),k=live.map(z=>z.p).join('|');if(live.length!==st.zones.length){st.zones=live;store()}if(k===zoneKey)return false;zoneKey=k;Route.avoid(W,live.map(z=>z.p));return true}
 function replan(){
-  const r=Route.solve(W,me(),left()-BUF,st.speed,opts());
+  const r=Route.solve(W,me(),avail(),st.speed,opts());
   if(r.firstFail){note=`時間不夠先做${names([st.first])}再準時回來，所以改排別的。`;st.first=null;store()}
-  plan=r.seq;missed=r.missed;
+  plan=r.seq;free=r.free;missed=r.missed;
 }
 const FAR=2000,far=()=>Route.dist(pos,D.base.at)>FAR,me=()=>far()?D.base.at:pos; // 離集合點很遠（例如在家試用）就先當成從集合點出發
 const here=n=>Route.dist(pos,n.at)<50,home=m=>Route.dist(pos,D.base.at)<80?0:m; // 到站、回到集合點都看直線距離
 function update(force){ // GPS 小幅移動時維持原順序；變緊或有明顯更好的走法才改
   if(!W)return;const z=zones();if(!pos||!st.deadline){F=null;if(pos)homeNow=home(Route.follow(W,me(),[],st.speed).homeNow);return render()}
   if(force||z||!plan)replan();
-  F=Route.follow(W,me(),plan,st.speed,spent());
-  if(!force&&!z){const old=plan.join();let why='';
-    if(plan.length&&F.end>left()-BUF+.5)why='時間變緊，路線已重新排過。';
-    else{const r=Route.solve(W,me(),left()-BUF,st.speed,opts());if(!r.firstFail&&(worth(r.seq)>worth(plan)||(worth(r.seq)===worth(plan)&&Route.follow(W,me(),r.seq,st.speed,spent()).end<F.end-3)))why='找到更好的走法，路線已更新。'}
-    if(why){replan();if(plan.join()!==old)note=why;F=Route.follow(W,me(),plan,st.speed,spent())}}
+  F=go(plan,free);
+  if(!force&&!z){const old=sig();let why='';
+    if((plan.length||free.length)&&F.end>avail()+.5)why='時間變緊，路線已重新排過。';
+    else{const r=Route.solve(W,me(),avail(),st.speed,opts());if(!r.firstFail&&(worth(r)>worth({seq:plan,free})||(worth(r)===worth({seq:plan,free})&&go(r.seq,r.free).end<F.end-3)))why='找到更好的走法，路線已更新。'}
+    if(why){replan();if(sig()!==old)note=why;F=go(plan,free)}}
   homeNow=home(F.homeNow);const n=F.stops[0];
-  if(n){if(here(n))arr[n.task.id]??=Date.now();else if(Route.dist(pos,n.at)>100)delete arr[n.task.id]}
+  if(n){if(here(n)&&!wait())arr[n.task.id]??=Date.now();else if(Route.dist(pos,n.at)>100)delete arr[n.task.id]}
   render();
 }
 
@@ -106,27 +125,32 @@ function buttons(t){
 }
 function status(t){
   if(st.done.includes(t.id))return '做完了';if(st.skip.includes(t.id))return '你選了不做';if(!F)return '';
-  const k=F.stops.findIndex(s=>s.task.id===t.id);if(k>=0)return `第 ${k+1} 站，大約 ${clock(Date.now()+F.stops[k].arrive*6e4)} 到`;
-  return W.C.filter(c=>T[c.task].id===t.id).every(c=>c.bad)?'沒排到：附近有獵人':'沒排到：時間不夠，或別的分數比較高';
+  const k=F.stops.findIndex(s=>s.task.id===t.id);if(k>=0)return `第 ${k+1} 站，大約 ${clock(Date.now()+(wait()+F.stops[k].arrive)*6e4)} 到`;
+  if(free.includes(t.id))return '路上順便做，哪裡都可以';if(t.hand&&!st.must.includes(t.id)&&st.first!==t.id)return `不會自動排：${t.hand}。想做就按「一定要做」。`;
+  return t.at.length&&W.C.filter(c=>T[c.task].id===t.id).every(c=>c.bad)?'沒排到：附近有獵人':'沒排到：時間不夠，或別的分數比較高';
 }
-const body=t=>`<p class="place">${esc(t.place)}</p><p class="text">${esc(t.text)}</p>`;
+const body=t=>`<p class="place">${esc(t.place)}</p><p class="text">${esc(t.text)}</p>${t.link?`<div class="row"><a class="btn wide" href="${esc(t.link.url)}" target="_blank" rel="noopener noreferrer">${esc(t.link.label)}</a></div>`:''}`;
+const look=t=>`<div class="row"><a class="btn wide" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(t.find)}" target="_blank" rel="noopener">在 Google 地圖找地方</a></div>`;
 const gmap=()=>`<p class="sub">開著 Google 地圖時，這裡的提醒聲不會響${st.zones.length?'，它也不會避開獵人，請照上面的橘線走':''}。</p>`;
 const at=t=>{const s=F&&F.stops.find(s=>s.task.id===t.id);return s?s.at:t.at[0]};
 function card(){
   if(!st.deadline||view==='time')return `<h1>幾點前要回到 ${esc(D.base.name)}？</h1><div class="row">${[30,45,60,90].map(m=>`<button type="button" class="main" data-m="${m}">${m} 分後</button>`).join('')}</div><div class="row"><input type="time" id="dl" aria-label="回來的時間" value="${st.deadline?clock(st.deadline):sug}"><button type="button" data-a="time">用這個時間</button></div>${st.deadline?btn('back',0,'不改了'):'<p class="sub">選好就會排路線。iPhone 會問「位置」和「動作與方向」，都按「允許」。</p>'}`;
   const tip=(pos&&far()?`<p class="warn">你離 ${esc(D.base.name)} ${(Route.dist(pos,D.base.at)/1000).toFixed(1)} 公里，所以先當成從那裡出發排給你看。到附近就會改用你的位置。</p>`:'')+(note?`<p class="warn">${esc(note)}</p>`:'')+(missed.length?`<p class="warn">時間不夠，「一定要做」的排不進去：${esc(names(missed))}</p>`:'');
-  if(typeof view==='number'){const t=byId(view);return `<p class="sub">${status(t)}</p><h1>${t.id}. ${esc(t.name)} +${t.pts}</h1>${body(t)}<div class="row"><a class="btn main wide" href="${nav(at(t))}">開 Google 地圖導航</a></div>${gmap()}${buttons(t)}<div class="row">${btn('back',0,'回到下一站','wide')}</div>`}
+  if(typeof view==='number'){const t=byId(view);return `<p class="sub">${status(t)}</p><h1>${t.id}. ${esc(t.name)} +${t.pts}</h1>${body(t)}${t.at.length?`<div class="row"><a class="btn main wide" href="${nav(at(t))}">開 Google 地圖導航</a>${bus(at(t))}</div>${gmap()}`:look(t)}${buttons(t)}<div class="row">${btn('back',0,'回到下一站','wide')}</div>`}
   if(!F)return '<h1>等定位好就會排路線</h1>';
-  const n=F.stops[0];if(n)return tip+`<p class="sub">${here(n)?'你到了，開始做任務':`下一站，走 ${mins(n.meters)} 分鐘（約 ${Math.round(n.meters/10)*10} 公尺）`}</p><h1>${n.task.id}. ${esc(n.task.name)} +${n.task.pts}</h1>${body(n.task)}<div class="row"><a class="btn main wide" href="${nav(n.at)}">開 Google 地圖導航</a></div>${gmap()}${buttons(n.task)}`;
+  const z=st.first&&free.includes(st.first)&&byId(st.first);if(z)return tip+`<p class="sub">你選了先做這個，哪裡都可以做</p><h1>${z.id}. ${esc(z.name)} +${z.pts}</h1>${body(z)}${look(z)}${buttons(z)}`;
+  const n=F.stops[0];if(n)return tip+`<p class="sub">${wait()?`${clock(S.start)} 出發，第一站大約 ${Math.ceil(n.mins)} 分鐘`:here(n)?'你到了，開始做任務':n.ride?`下一站，大約 ${Math.ceil(n.mins)} 分鐘`:`下一站，走 ${mins(n.meters)} 分鐘（約 ${Math.round(n.meters/10)*10} 公尺）`}</p><h1>${n.task.id}. ${esc(n.task.name)} +${n.task.pts}</h1>${trip(n.ride)}${body(n.task)}<div class="row"><a class="btn main wide" href="${nav(n.at,n.ride&&'transit')}">開 Google 地圖導航</a>${n.ride?'':bus(n.at)}</div>${gmap()}${buttons(n.task)}`;
+  if(free.length)return tip+'<h1>剩下的在附近就能做</h1><p>看下面「路上順便做」，做完就回集合點。</p>';
   return tip+(homeNow<60&&!far()?`<h1>你已經在 ${esc(D.base.name)}附近</h1>`:`<p class="sub">走 ${mins(homeNow)} 分鐘（約 ${Math.round(homeNow/10)*10} 公尺）</p><h1>現在回 ${esc(D.base.name)}</h1><div class="row"><a class="btn main wide" href="${nav(D.base.at)}">開 Google 地圖導航</a></div>${gmap()}`);
 }
 function render(){if(D)hold(draw)}
 function draw(){
   const now=Date.now();
-  $('score').textContent=T.filter(t=>st.done.includes(t.id)).reduce((s,t)=>s+t.pts,0)+' 分';
+  $('score').textContent=T.filter(t=>st.done.includes(t.id)).reduce((s,t)=>s+t.pts,D.startScore||0)+' 分';
   set('now',card());$('plan').hidden=!F;
-  if(F)set('list',F.stops.map(s=>`<li><button type="button" data-a="see" data-i="${s.task.id}"><time>${clock(now+s.arrive*6e4)}</time><span>${s.task.id}. ${esc(s.task.name)}</span><b>+${s.task.pts}</b></button></li>`).join('')+`<li><button type="button" data-a="home"><time>${clock(now+F.end*6e4)}</time><span>回到 ${esc(D.base.name)}</span><b>+${D.base.bonus}</b></button></li>`);
-  const nx=F&&F.stops[0]?F.stops[0].task.id:0,inn=new Set(F?F.stops.map(s=>s.task.id):[]),g=gone();
+  if(F)set('list',F.stops.map(s=>`<li><button type="button" data-a="see" data-i="${s.task.id}"><time>${clock(now+(wait()+s.arrive)*6e4)}</time><span>${s.task.id}. ${esc(s.task.name)}</span><b>+${s.task.pts}</b></button></li>`).join('')+`<li><button type="button" data-a="home"><time>${clock(now+(wait()+F.end)*6e4)}</time><span>回到 ${esc(D.base.name)}</span><b>+${D.base.bonus}</b></button></li>`);
+  $('easy').hidden=!F||!free.length;if(F)set('easyList',free.map(byId).map(t=>`<article><h3><span class="no">${t.id}</span><span>${esc(t.name)}</span><b>+${t.pts}</b></h3>${body(t)}${look(t)}${buttons(t)}</article>`).join(''));
+  const nx=F&&F.stops[0]?F.stops[0].task.id:0,inn=new Set(F?[...F.stops.map(s=>s.task.id),...free]:[]),g=gone();
   set('all',T.map(t=>`<article class="${g.has(t.id)?'fade':''}"><h3><span class="no ${t.id===nx?'next':inn.has(t.id)?'':'off'}">${t.id}</span><span>${esc(t.name)}</span><b>+${t.pts}</b></h3><p class="sub">${status(t)}</p>${body(t)}${buttons(t)}</article>`).join(''));
   $('gps').textContent=gps==='manual'?'位置：自己點的':!pos?(gps==='wait'?'定位中…':'沒有定位'):`定位誤差 ${Math.round(acc)} 公尺${now-fixAt>6e4?'（舊）':''}`;
   set('gpsBox',gps==='denied'||gps==='fail'?`<div class="warn"><p>${gps==='denied'?'定位沒有被允許。到 iPhone 的「設定」→「隱私權與安全性」→「定位服務」→「Safari 網站」，選「使用 App 期間」，再回來按「再試一次」。':'抓不到定位。走到戶外再試一次，或自己點地圖。'}</p><div class="row">${btn('gps',0,'再試一次')}${btn('tap',0,'自己點地圖')}</div></div>`:gps==='ok'&&acc>300?`<p class="warn">定位很不準（誤差 ${Math.round(acc/100)*100} 公尺）。走到戶外；如果還是這樣，到 iPhone 的「設定」→「隱私權與安全性」→「定位服務」→「Safari 網站」，打開「精確位置」。</p>`:'');
@@ -145,7 +169,7 @@ function paint(nx,inn,g){
     if(F){F.stops.slice(1).forEach(s=>L.polyline(s.path,{color:'#123f8c',weight:4,opacity:.45,interactive:false}).addTo(layer));if(n)L.polyline(F.homePath,{color:'#123f8c',weight:4,opacity:.45,dashArray:'6 8',interactive:false}).addTo(layer)}
     st.zones.forEach(z=>{const off=()=>{if(mode)return;st.zones=st.zones.filter(x=>x!==z);store();note='';update(true);push(true)};L.circle(z.p,{radius:Route.ZONE,color:'#c81e1e',weight:2,fillOpacity:.2}).on('click',off).addTo(layer);L.marker(z.p,{icon:icon('hunt','獵人',50),interactive:false}).addTo(layer)});
     const mk=(p,c,h,s,z,i)=>L.marker(p,{icon:icon('pin '+c,h,s),zIndexOffset:z,title:i?byId(i).name:D.base.name,bubblingMouseEvents:true}).on('click',()=>{if(mode||!i)return;view=i;render()}).addTo(layer);
-    T.forEach(t=>mk(at(t),g.has(t.id)?'gone':t.id===nx?'next':inn.has(t.id)?'':'off',t.id,t.id===nx?42:32,t.id===nx?300:inn.has(t.id)?100:0,t.id));mk(D.base.at,'home','回',32,200,0);
+    T.filter(t=>t.at.length).forEach(t=>mk(at(t),g.has(t.id)?'gone':t.id===nx?'next':inn.has(t.id)?'':'off',t.id,t.id===nx?42:32,t.id===nx?300:inn.has(t.id)?100:0,t.id));mk(D.base.at,'home','回',32,200,0);
     if(fit)map.fitBounds(L.latLngBounds(path),{maxZoom:17,...STILL,paddingTopLeft:[45,45],paddingBottomRight:[45,85]});
   }
 }
@@ -172,7 +196,7 @@ let lock=null;const awake=async()=>{try{if(navigator.wakeLock&&!document.hidden)
 addEventListener('click',()=>{if(ask&&!compass)orient();play(MUTE);awake()},{once:true,capture:true}); // iPhone 要先點一下，才准發聲、讀朝向
 const LIM=[0,BUF+3,BUF,.5];
 function alarm(){
-  let l=0,h='';if(st.deadline&&homeNow!==null&&homeNow>=60){const w=homeNow/st.speed,s=left()-w;l=s<=LIM[3]?3:s<=LIM[2]?2:s<=LIM[1]?1:0;if(l<level&&s<LIM[level]+1.5)l=level;
+  let l=0,h='';if(st.deadline&&!wait()&&homeNow!==null&&homeNow>=60){const w=homeNow/st.speed,s=left()-w;l=s<=LIM[3]?3:s<=LIM[2]?2:s<=LIM[1]?1:0;if(l<level&&s<LIM[level]+1.5)l=level;
     const info=`走回 ${esc(D.base.name)}大約 ${Math.ceil(w)} 分鐘，${left()>0?`只剩 ${Math.floor(left())} 分鐘`:'時間已經到了'}。`;
     if(l===1)h=`<b>再 ${Math.max(1,Math.ceil(s-BUF))} 分鐘就要往回走了</b>`;
     if(l>1)h=`<h1>${s<0?'來不及準時了，趕快回去！':'現在就要回去了！'}</h1><p>${info}</p><div class="row"><a class="btn main wide" href="${nav(D.base.at)}">開 Google 地圖導航回去</a>${acked<l?btn('ack',l,'知道了，關掉聲音','wide'):''}</div>`}
@@ -222,14 +246,17 @@ function wire(){
     else if(mode==='me'){unhint();if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}manual=true;gps='manual';pos=p;acc=0;note='';update(true);push(true)}});
   $('shareBox').hidden=!key;$('share').checked=st.share;$('share').onchange=e=>{st.share=e.target.checked;store();$('shareMsg').textContent=st.share?(pos?'傳送中…':'等定位好就會傳。'):'已停止傳送。';if(st.share)push(true);else if(!sending)wipe()};
   addEventListener('visibilitychange',()=>{if(document.hidden)return;awake();if(!manual)locate();update()});
-  setInterval(()=>{if(st.deadline){const s=Math.round((st.deadline-Date.now())/1e3),a=Math.abs(s);$('left').textContent=(s<0?'晚 ':'')+Math.floor(a/60)+':'+pad(a%60)}alarm();if(Date.now()-drawAt>15e3){drawAt=Date.now();update();push()}},1000);
+  setInterval(()=>{if(st.deadline){const s=Math.round((st.deadline-Date.now())/1e3),a=Math.abs(s);$('left').textContent=(s<0?'晚 ':'')+Math.floor(a/60)+':'+pad(a%60)}alarm();phase();if(Date.now()-drawAt>15e3){drawAt=Date.now();update();push()}},1000);
 }
 (async()=>{try{
   D=await(await fetch('data.json?'+Date.now(),{cache:'no-store'})).json();T=D.tasks;W=Route.world(D);
-  try{Object.assign(st,JSON.parse(localStorage.getItem('hs:'+D.version))||{})}catch{}
+  try{const s=JSON.parse(localStorage.getItem('hs:'+D.version)),o=s||JSON.parse(localStorage.getItem('hs:試玩版'));if(s)Object.assign(st,s);else if(o){st.speed=o.speed||67;st.share=!!o.share}}catch{} // 換正式版時只沿用速度和分享開關
+  for(const k in D.schedule||{})S[k]=Date.parse(D.schedule[k]);
+  if(S.end&&st.sched!==S.end&&Date.now()<S.end){st.sched=S.end;st.deadline=S.end;store()} // 第一次拿到時間軸，自動用官方的返回時間
   if(left()<-60)st.deadline=0;
   map=L.map('map',{zoomControl:false}).setView(D.base.at,16);map.attributionControl.setPrefix(false);
   L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}',{maxZoom:20,attribution:'內政部國土測繪中心 · © OpenStreetMap 貢獻者'}).addTo(map);
+  if(D.bounds){L.polygon(D.bounds,{color:'#c81e1e',weight:3,dashArray:'8 7',fill:false,interactive:false}).addTo(map);$('keyB').hidden=false}
   layer=L.layerGroup().addTo(map);leg=L.polyline([],{color:'#ff5a00',weight:7,interactive:false}).addTo(map);
   $('ver').textContent=`${D.title}｜${D.version}，${T.length} 個任務。時間都是估計值，會預留 ${BUF} 分鐘提早回來。`;
   suggest();speeds();wire();update(true);locate();orient();
