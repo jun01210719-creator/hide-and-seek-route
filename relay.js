@@ -28,14 +28,20 @@
       };
     });
   }
+  /* QoS 1 + retained，等到轉傳站回覆收到才算成功 */
+  let busy = Promise.resolve();
+  function put(topic, msg) {
+    const all = HOSTS.map(u => session(u, ws => ws.send(pkt(0x33, [...str(topic), 0, 1, ...msg])), (h, b, end) => { if (h >> 4 === 4) end(null, true); }, 9000));
+    busy = Promise.allSettled(all); return all;
+  }
   async function send(k, obj) {
     const { key, topic } = await setup(k), iv = crypto.getRandomValues(new Uint8Array(12));
     const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj))));
     const msg = enc.encode(b64(new Uint8Array([...iv, ...c])));
-    /* QoS 1 + retained，等到轉傳站回覆收到才算成功 */
-    const one = u => session(u, ws => ws.send(pkt(0x33, [...str(topic), 0, 1, ...msg])), (h, b, end) => { if (h >> 4 === 4) end(null, true); }, 9000);
-    return Promise.any(HOSTS.map(one));
+    return Promise.any(put(topic, msg));
   }
+  /* 傳空白內容，讓兩個轉傳站都刪掉留著的位置 */
+  async function clear(k) { const { topic } = await setup(k); await busy; return (await Promise.allSettled(put(topic, []))).every(r => r.status === 'fulfilled'); }
   async function read(k) {
     const { key, topic } = await setup(k);
     const one = u => session(u, ws => ws.send(pkt(0x82, [0, 1, ...str(topic), 0])), (h, b, end) => {
@@ -45,5 +51,5 @@
     for (const r of await Promise.allSettled(HOSTS.map(one))) if (r.value) try { got.push(JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: r.value.slice(0, 12) }, key, r.value.slice(12))))); } catch {}
     return got.sort((a, b) => b.t - a.t)[0] || null;
   }
-  root.Relay = { send, read };
+  root.Relay = { send, read, clear };
 })(globalThis);
